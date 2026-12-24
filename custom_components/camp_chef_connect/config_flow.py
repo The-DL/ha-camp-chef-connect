@@ -20,7 +20,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CampChefApi, CampChefAuthError, CampChefConnectionError
-from .const import CONF_PIN, CONF_READ_ONLY, DEFAULT_READ_ONLY, DOMAIN
+from .const import CONF_MODEL_NAME, CONF_PIN, CONF_READ_ONLY, DEFAULT_READ_ONLY, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -119,13 +119,27 @@ class CampChefConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class CampChefOptionsFlow(OptionsFlowWithReload):
-    """Choose whether Home Assistant may control the grill."""
+    """Choose whether Home Assistant may control the grill, and name its model."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
-        current = self.config_entry.options.get(CONF_READ_ONLY, DEFAULT_READ_ONLY)
+            data = dict(user_input)
+            if name := data.pop(CONF_MODEL_NAME, "").strip():
+                data[CONF_MODEL_NAME] = name
+            return self.async_create_entry(data=data)
+        options = self.config_entry.options
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema({vol.Required(CONF_READ_ONLY, default=current): bool}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_READ_ONLY, default=options.get(CONF_READ_ONLY, DEFAULT_READ_ONLY)
+                    ): bool,
+                    # A suggested value, unlike a default, can be cleared.
+                    vol.Optional(
+                        CONF_MODEL_NAME,
+                        description={"suggested_value": options.get(CONF_MODEL_NAME)},
+                    ): str,
+                }
+            ),
         )

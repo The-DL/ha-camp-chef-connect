@@ -22,7 +22,8 @@ class CampChefEntity(Entity):
             identifiers={(DOMAIN, grill.grill_id)},
             manufacturer="Camp Chef",
             name=grill.name,
-            model=grill.model,
+            model=grill.model_name or grill.model,
+            model_id=grill.model if grill.model_name else None,
             sw_version=_firmware(grill),
         )
 

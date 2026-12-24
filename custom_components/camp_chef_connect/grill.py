@@ -51,6 +51,8 @@ class CampChefGrill:
         self.grill_id: str = info["_id"]
         self._listeners: list[CALLBACK_TYPE] = []
         self._read_only = read_only
+        # The grill only reports a code such as CDLX; this is the user's name for it.
+        self.model_name: str | None = None
         self._run_lock = asyncio.Lock()
         self._shutdowns = 0
         self.connection = GrillConnection(

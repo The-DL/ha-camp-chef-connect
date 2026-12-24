@@ -13,7 +13,13 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CampChefApi, CampChefAuthError, CampChefConnectionError, token_needs_refresh
-from .const import CONF_READ_ONLY, CONTROL_PLATFORMS, DEFAULT_READ_ONLY, READ_PLATFORMS
+from .const import (
+    CONF_MODEL_NAME,
+    CONF_READ_ONLY,
+    CONTROL_PLATFORMS,
+    DEFAULT_READ_ONLY,
+    READ_PLATFORMS,
+)
 from .grill import CampChefGrill
 
 _LOGGER = logging.getLogger(__name__)
@@ -74,6 +80,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: CampChefConfigEntry) -> 
         for info in grill_infos
         if info.get("_id")
     ]
+    # The option is one name for the whole account, so it only fits one grill.
+    if len(grills) == 1:
+        grills[0].model_name = entry.options.get(CONF_MODEL_NAME)
     entry.runtime_data = CampChefData(api=api, grills=grills, platforms=platforms)
 
     for grill in grills:

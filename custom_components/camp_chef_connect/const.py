@@ -9,6 +9,7 @@ CONTROL_PLATFORMS = [Platform.CLIMATE, Platform.NUMBER]
 API_URL = "https://api.campchef.app"
 WS_URL = "wss://ws.api.campchef.app/?path=multiplex"
 
+CONF_MODEL_NAME = "model_name"
 CONF_PIN = "pin"
 CONF_READ_ONLY = "read_only"
 DEFAULT_READ_ONLY = True

@@ -37,10 +37,12 @@
       "init": {
         "title": "Camp Chef Connect",
         "data": {
-          "read_only": "Read-only"
+          "read_only": "Read-only",
+          "model_name": "Model name"
         },
         "data_description": {
-          "read_only": "Only show readings. Turn off to add the temperature, smoke level and shutdown controls."
+          "read_only": "Only show readings. Turn off to add the temperature, smoke level and shutdown controls.",
+          "model_name": "Shown on the device page, for example Woodwind 36. The grill only reports a short code. Ignored if the account has more than one grill."
         }
       }
     }

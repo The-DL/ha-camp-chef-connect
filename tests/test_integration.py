@@ -14,6 +14,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.setup import async_setup_component
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
@@ -404,10 +405,32 @@ async def test_forms_reach_the_frontend(hass: HomeAssistant, cloud, hass_client)
     entry = await _setup(hass, options={})
     assert await async_setup_component(hass, "config", {})
     client = await hass_client()
-    for url, handler, field in (
-        ("/api/config/config_entries/flow", DOMAIN, "email"),
-        ("/api/config/config_entries/options/flow", entry.entry_id, "read_only"),
+    for url, handler, fields in (
+        ("/api/config/config_entries/flow", DOMAIN, ["email"]),
+        ("/api/config/config_entries/options/flow", entry.entry_id, ["read_only", "model_name"]),
     ):
         resp = await client.post(url, json={"handler": handler})
         assert resp.status == 200
-        assert [f["name"] for f in (await resp.json())["data_schema"]] == [field]
+        assert [f["name"] for f in (await resp.json())["data_schema"]] == fields
+
+
+async def test_model_name(hass: HomeAssistant, cloud) -> None:
+    entry = await _setup(hass, options={})
+    registry = dr.async_get(hass)
+
+    def model() -> tuple[str | None, str | None]:
+        [device] = dr.async_entries_for_config_entry(registry, entry.entry_id)
+        return device.model, device.model_id
+
+    code = entry.runtime_data.grills[0].model
+    assert model() == (code, None)
+    for typed, expected in (
+        ({"model_name": " Woodwind 36 "}, ("Woodwind 36", code)),
+        ({}, (code, None)),
+    ):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {"read_only": True, **typed}
+        )
+        await hass.async_block_till_done()
+        assert model() == expected
