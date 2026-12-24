@@ -14,6 +14,7 @@ import aiohttp
 from .api import CampChefAuthError
 from .const import WS_URL
 from .protocol import (
+    GrillModeType,
     GrillState,
     WifiStatus,
     WsId,
@@ -28,10 +29,17 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 KEEPALIVE_INTERVAL = 30
-POLL_INTERVAL = 60
-# The grill is treated as offline when it has not answered for this long.
-# A dropped socket alone does not make it unavailable; this does.
-STALE_AFTER = 3 * POLL_INTERVAL
+# While the grill is online, mode and chamber are read this often, both for
+# fresh values and to notice quickly when it stops answering.
+POLL_INTERVAL = 15
+# Everything else, and the check on an offline grill, runs every Nth poll.
+SLOW_POLL_EVERY = 4
+# The grill is treated as offline when it has not answered for this long,
+# which allows two unanswered polls. A dropped socket alone does not make it
+# unavailable; this does.
+STALE_AFTER = 40
+# An offline grill is silent, so the socket itself gets much longer.
+SOCKET_SILENT_AFTER = 180
 RECONNECT_MIN = 5
 RECONNECT_MAX = 300
 
@@ -67,6 +75,8 @@ class GrillConnection:
         self._was_online = False
         self._opened = False
         self._stale_timer: asyncio.TimerHandle | None = None
+        self._close_task: asyncio.Task[bool] | None = None
+        self._mode_waiters: list[asyncio.Future[None]] = []
 
     @property
     def path(self) -> str:
@@ -108,6 +118,22 @@ class GrillConnection:
             raise ConnectionError("Not connected to the grill")
         _LOGGER.debug("Grill %s send %s", self._grill_id, " ".join(f.hex() for f in frames))
         await ws.send_str(json.dumps({"channel": channel, "data": encode_message(frames)}))
+
+    async def read_mode(self, timeout: float) -> GrillModeType | None:
+        """Ask the grill for its mode and wait for it to report one.
+
+        Raises TimeoutError if it does not answer. None means it answered
+        with a mode this integration does not know.
+        """
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._mode_waiters.append(waiter)
+        try:
+            async with asyncio.timeout(timeout):
+                await self.send_frames([read_frame(WsId.MODE)])
+                await waiter
+        finally:
+            self._mode_waiters.remove(waiter)
+        return self.state.mode
 
     async def _run(self) -> None:
         delay = RECONNECT_MIN
@@ -155,10 +181,10 @@ class GrillConnection:
 
     async def _session_once(self) -> None:
         channel = str(uuid.uuid4())
-        # Nothing at all for STALE_AFTER (not even a channel ack) means a dead socket.
+        # Nothing at all for SOCKET_SILENT_AFTER (not even a channel ack) means a dead socket.
         async with self._session.ws_connect(
             WS_URL,
-            timeout=aiohttp.ClientWSTimeout(ws_receive=STALE_AFTER, ws_close=10),
+            timeout=aiohttp.ClientWSTimeout(ws_receive=SOCKET_SILENT_AFTER, ws_close=10),
             heartbeat=None,
         ) as ws:
             self._ws = ws
@@ -238,16 +264,21 @@ class GrillConnection:
             changed = True
             if frame[0] != WsId.WIFI_STATUS:
                 heard_from_grill = True
+                if frame[0] == WsId.MODE:
+                    for waiter in self._mode_waiters:
+                        if not waiter.done():
+                            waiter.set_result(None)
             elif self.state.wifi_status == WifiStatus.CONNECTED:
                 came_online = self._reported_offline
                 self._reported_offline = False
             else:
                 self._reported_offline = True
+                self.state.forget_mode()
         if heard_from_grill:
             # Telemetry means it is online whatever the last status said.
             self._reported_offline = False
             self._last_frame = time.monotonic()
-            self._cancel_stale_timer()
+            self._schedule_stale_check()
         if not changed:
             return
         self._log_transition()
@@ -267,32 +298,42 @@ class GrillConnection:
             await ws.send_str(" ")
 
     async def _poll(self) -> None:
+        polls = 0
         while True:
             await asyncio.sleep(POLL_INTERVAL)
+            polls += 1
+            slow = polls % SLOW_POLL_EVERY == 0
             if self._channel is None:
                 continue
             if self.available:
-                await self.send_frames(telemetry_read_frames(self.state.probe_count))
-            else:
+                await self.send_frames(
+                    telemetry_read_frames(self.state.probe_count)
+                    if slow
+                    else [read_frame(WsId.MODE), read_frame(WsId.CHAMBER)]
+                )
+            elif slow:
                 # Offline: one cheap read, answered as soon as the grill is back.
                 await self.send_frames([read_frame(WsId.MODE)])
-            # Let entities flip to unavailable if the grill stops answering.
-            self._log_transition()
-            self._on_update()
 
     def _schedule_stale_check(self) -> None:
-        """While disconnected, still flip entities once the data goes stale."""
+        """Flip entities as soon as the data goes stale, connected or not."""
         self._cancel_stale_timer()
         remaining = STALE_AFTER - (time.monotonic() - self._last_frame)
         if remaining > 0:
             self._stale_timer = asyncio.get_running_loop().call_later(
-                remaining + 1, self._stale_check
+                remaining + 0.1, self._stale_check
             )
 
     def _stale_check(self) -> None:
         self._stale_timer = None
+        self.state.forget_mode()
         self._log_transition()
         self._on_update()
+        # The socket may be dead without either side knowing. A new channel
+        # recovers from that, and makes the cloud announce the grill's state.
+        # Without a channel, one is already being set up.
+        if self._ws and self._channel and not self._reported_offline:
+            self._close_task = asyncio.get_running_loop().create_task(self._ws.close())
 
     def _cancel_stale_timer(self) -> None:
         if self._stale_timer:

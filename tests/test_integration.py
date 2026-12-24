@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -20,6 +21,8 @@ from custom_components.camp_chef_connect.const import DOMAIN
 from .conftest import PIN, TOKEN
 
 CLIMATE = "climate.woodwind"
+GRILL = "custom_components.camp_chef_connect.grill"
+CONNECTION = "custom_components.camp_chef_connect.connection"
 
 
 async def _wait_for_write(hass: HomeAssistant, cloud, count: int) -> bytes:
@@ -158,23 +161,155 @@ async def test_never_touches_cloud_cook_goal(hass: HomeAssistant, cloud) -> None
     assert cloud.grill_patches == []
 
 
-async def test_optimistic_update(hass: HomeAssistant, cloud) -> None:
-    await _setup(hass)
-    cloud.grill.hold_confirmations = True
-
+async def _set_temp(hass: HomeAssistant, temperature: int) -> None:
     await hass.services.async_call(
-        "climate", "set_temperature", {"entity_id": CLIMATE, "temperature": 240}, blocking=True
-    )
-    # The grill has not confirmed anything, but HA already shows the request.
-    assert hass.states.get(CLIMATE).attributes["temperature"] == 240
-    await hass.services.async_call(
-        "number",
-        "set_value",
-        {"entity_id": "number.woodwind_smoke_level", "value": 6},
+        "climate",
+        "set_temperature",
+        {"entity_id": CLIMATE, "temperature": temperature},
         blocking=True,
     )
-    assert hass.states.get("number.woodwind_smoke_level").state == "6"
-    assert hass.states.get(CLIMATE).attributes["temperature"] == 240
+
+
+async def _turn_off(hass: HomeAssistant) -> None:
+    await hass.services.async_call("climate", "turn_off", {"entity_id": CLIMATE}, blocking=True)
+
+
+@pytest.fixture
+def quick():
+    """Shorten how long the grill gets to answer."""
+    with (
+        patch(f"{GRILL}.READ_TIMEOUT", 0.3),
+        patch(f"{GRILL}.CONFIRM_TIMEOUT", 0.3),
+        patch(f"{GRILL}.CONFIRM_RETRY", 0.05),
+    ):
+        yield
+
+
+async def test_unconfirmed_temperature_is_shown_then_reverted(
+    hass: HomeAssistant, cloud, quick
+) -> None:
+    await _setup(hass)
+    cloud.grill.silent_after_write = True
+    task = asyncio.create_task(_set_temp(hass, 240))
+    # Not _until(): it would wait for the whole call, and so miss this.
+    async with asyncio.timeout(5):
+        while hass.states.get(CLIMATE).attributes["temperature"] != 240:
+            await asyncio.sleep(0.01)
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await task
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 225
+
+
+@pytest.mark.parametrize("mode", [b"\x00", b"\x01\x05", b"\x05"])
+async def test_missed_mode_change_cannot_light_grill(
+    hass: HomeAssistant, cloud, quick, mode: bytes
+) -> None:
+    """HA still shows it running, but it was shut off at the controller."""
+    await _setup(hass)
+    cloud.grill.values[1] = mode
+    assert hass.states.get(CLIMATE).state == HVACMode.HEAT
+    with pytest.raises(HomeAssistantError):
+        await _set_temp(hass, 250)
+    assert cloud.grill.writes == []
+    assert hass.states.get(CLIMATE).state != HVACMode.HEAT
+
+
+async def test_smoke_change_cannot_light_grill(hass: HomeAssistant, cloud, quick) -> None:
+    await _setup(hass)
+    cloud.grill.values[1] = b"\x00"
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": "number.woodwind_smoke_level", "value": 7},
+            blocking=True,
+        )
+    assert cloud.grill.writes == []
+
+
+async def test_no_write_when_grill_does_not_answer(hass: HomeAssistant, cloud, quick) -> None:
+    await _setup(hass)
+    cloud.grill.silent = True
+    with pytest.raises(HomeAssistantError, match="nothing was changed"):
+        await _set_temp(hass, 250)
+    assert cloud.grill.writes == []
+
+
+async def test_unknown_mode_is_not_shown_as_running_or_off(hass: HomeAssistant, cloud) -> None:
+    await _setup(hass)
+    await cloud.push([bytes([1, 4, 5])])
+    await _until(hass, lambda: hass.states.get(CLIMATE).state == "unknown")
+
+
+async def test_off_works_when_ha_wrongly_thinks_it_is_off(
+    hass: HomeAssistant, cloud, quick
+) -> None:
+    await _setup(hass)
+    await cloud.push([bytes([1, 4, 0])])
+    await _until(hass, lambda: hass.states.get(CLIMATE).state == HVACMode.OFF)
+    await _turn_off(hass)  # the grill itself still reports RUN
+    assert cloud.grill.writes == [bytes([1, 2, 0])]
+    assert cloud.grill.values[1] == b"\x00"
+
+
+async def test_off_does_not_interrupt_cooldown(hass: HomeAssistant, cloud, quick) -> None:
+    await _setup(hass)
+    cloud.grill.values[1] = b"\x01\x05"
+    await _turn_off(hass)
+    assert cloud.grill.writes == []
+
+
+async def test_lost_shutdown_is_retried(hass: HomeAssistant, cloud, quick) -> None:
+    await _setup(hass)
+    cloud.grill.ignore_writes = 1
+    await _turn_off(hass)
+    assert cloud.grill.writes == [bytes([1, 2, 0])] * 2
+    assert hass.states.get(CLIMATE).state == HVACMode.OFF
+
+
+async def test_failed_shutdown_raises_and_still_shows_lit(
+    hass: HomeAssistant, cloud, quick
+) -> None:
+    await _setup(hass)
+    cloud.grill.ignore_writes = 99
+    with pytest.raises(HomeAssistantError, match="may still be lit"):
+        await _turn_off(hass)
+    assert hass.states.get(CLIMATE).state == HVACMode.HEAT
+
+
+async def test_temperature_change_cannot_undo_shutdown(hass: HomeAssistant, cloud, quick) -> None:
+    await _setup(hass)
+    results = await asyncio.gather(
+        _set_temp(hass, 250), _turn_off(hass), _set_temp(hass, 260), return_exceptions=True
+    )
+    assert results[1] is None
+    assert isinstance(results[2], HomeAssistantError)
+    assert cloud.grill.values[1] == b"\x00"
+    assert cloud.grill.writes[-1] == bytes([1, 2, 0])
+
+
+async def test_silent_grill_goes_unavailable_and_recovers(hass: HomeAssistant, cloud) -> None:
+    """No offline announcement and the socket stays up: only polling notices."""
+    with (
+        patch(f"{CONNECTION}.POLL_INTERVAL", 0.1),
+        patch(f"{CONNECTION}.STALE_AFTER", 0.5),
+        patch(f"{CONNECTION}.RECONNECT_MIN", 0.1),
+    ):
+        await _setup(hass)
+        await asyncio.sleep(1)
+        await hass.async_block_till_done()
+        assert hass.states.get(CLIMATE).state == HVACMode.HEAT  # polling keeps it fresh
+        opens = len(cloud.ws_open_messages)
+
+        cloud.grill.silent = True
+        await _until(hass, lambda: hass.states.get(CLIMATE).state == "unavailable", timeout=2)
+        assert hass.states.get("binary_sensor.woodwind_connected").state == "off"
+        await _until(hass, lambda: len(cloud.ws_open_messages) == opens + 1)
+        await asyncio.sleep(1)
+        assert len(cloud.ws_open_messages) == opens + 1  # reconnects once, not in a loop
+
+        cloud.grill.silent = False
+        await _until(hass, lambda: hass.states.get(CLIMATE).state == HVACMode.HEAT)
 
 
 async def test_offline_announcement_and_return(hass: HomeAssistant, cloud) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import logging
+import time
 from typing import Any
 
 import aiohttp
@@ -17,16 +18,20 @@ from .const import DEFAULT_MAX_TEMP_F, DEFAULT_MIN_TEMP_F, DOMAIN
 from .protocol import (
     ADJUSTABLE_MODES,
     LIT_MODES,
-    GrillModeType,
+    UNLIT_MODES,
     GrillState,
     WsId,
     encode_run_mode,
     encode_standby_mode,
-    read_frame,
     write_frame,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# How long the grill gets to answer one read, and to carry out a change.
+READ_TIMEOUT = 5
+CONFIRM_TIMEOUT = 8
+CONFIRM_RETRY = 0.5
 
 
 class CampChefGrill:
@@ -44,6 +49,8 @@ class CampChefGrill:
         self.info = info
         self.grill_id: str = info["_id"]
         self._listeners: list[CALLBACK_TYPE] = []
+        self._run_lock = asyncio.Lock()
+        self._shutdowns = 0
         self.connection = GrillConnection(
             session, self.grill_id, get_token, self._notify, on_auth_failed
         )
@@ -134,45 +141,105 @@ class CampChefGrill:
         self, set_temp_f: int, smoke_level: int, requested_by: str = "unknown"
     ) -> None:
         """Change set temperature and smoke on a grill that is already running."""
-        if self.state.mode not in ADJUSTABLE_MODES:
-            raise HomeAssistantError(
-                "The grill must already be lit and running to change its temperature; "
-                "start it at the controller"
-            )
         if not self.min_temp_f <= set_temp_f <= self.max_temp_f:
             raise HomeAssistantError(
                 f"Temperature must be between {self.min_temp_f} and {self.max_temp_f} °F"
             )
-        _LOGGER.debug(
-            "Grill %s: %s requested set %s°F smoke %s (was %s°F smoke %s)",
-            self.grill_id,
-            requested_by,
-            set_temp_f,
-            smoke_level,
-            self.state.set_temp_f,
-            self.state.smoke_level,
-        )
-        payload = encode_run_mode(set_temp_f, smoke_level, self.state.run_mode_trailer)
-        await self._write(write_frame(WsId.MODE, payload))
-        # Show the new values now rather than ~1 s later when the grill
-        # confirms; dashboard controls otherwise snap back and resend the
-        # old value. The read-back sent with the write corrects any refusal.
-        self.state.mode = GrillModeType.RUN
-        self.state.set_temp_f = set_temp_f
-        self.state.smoke_level = smoke_level
-        self._notify()
+        async with self._run_lock:
+            # Writing RUN to a grill that is off might light it, so never rely
+            # on the last known mode: ask, and refuse if there is no answer.
+            try:
+                await self.connection.read_mode(READ_TIMEOUT)
+            except TimeoutError as err:
+                raise HomeAssistantError(
+                    "The grill did not confirm that it is running, so nothing was changed"
+                ) from err
+            except (ConnectionError, aiohttp.ClientError) as err:
+                raise HomeAssistantError(f"Could not reach the grill: {err}") from err
+            # Nothing may be awaited between these checks and the write.
+            if self._shutdowns:
+                raise HomeAssistantError("The grill is being shut down")
+            if self.state.mode not in ADJUSTABLE_MODES:
+                self._notify()
+                raise HomeAssistantError(
+                    "The grill must already be lit and running to change its temperature; "
+                    "start it at the controller"
+                )
+            _LOGGER.debug(
+                "Grill %s: %s requested set %s°F smoke %s (was %s°F smoke %s)",
+                self.grill_id,
+                requested_by,
+                set_temp_f,
+                smoke_level,
+                self.state.set_temp_f,
+                self.state.smoke_level,
+            )
+            wanted = (set_temp_f, smoke_level)
+            before = (self.state.set_temp_f, self.state.smoke_level)
+            payload = encode_run_mode(set_temp_f, smoke_level, self.state.run_mode_trailer)
+            await self._write(write_frame(WsId.MODE, payload))
+            # Show the new values while waiting; dashboard controls otherwise
+            # snap back and resend the old value. The mode is never assumed.
+            self.state.set_temp_f, self.state.smoke_level = wanted
+            self._notify()
+            if await self._confirm(
+                lambda: (self.state.set_temp_f, self.state.smoke_level) == wanted
+            ):
+                return
+            if (self.state.set_temp_f, self.state.smoke_level) == wanted:
+                self.state.set_temp_f, self.state.smoke_level = before
+            self._notify()
+            raise HomeAssistantError("The grill did not confirm the new temperature or smoke level")
 
     async def async_shutdown(self, requested_by: str = "unknown") -> None:
-        """Put the grill into its shutdown (standby) cycle."""
+        """Put the grill into its shutdown (standby) cycle and check that it did.
+
+        Raises unless the grill itself reports that it is off or cooling down.
+        """
         _LOGGER.debug("Grill %s: %s requested shutdown", self.grill_id, requested_by)
-        await self._write(write_frame(WsId.MODE, encode_standby_mode()))
-        self.state.mode = GrillModeType.STANDBY
-        self.state.set_temp_f = None
-        self.state.smoke_level = None
-        self._notify()
+        # Blocks temperature changes, which could otherwise restart the grill.
+        self._shutdowns += 1
+        try:
+            try:
+                await self.connection.read_mode(READ_TIMEOUT)
+            except TimeoutError as err:
+                # Still try, unless that could interrupt a cooldown.
+                if self.state.mode in UNLIT_MODES:
+                    raise HomeAssistantError(
+                        "The grill is not answering; check that it is off"
+                    ) from err
+            except (ConnectionError, aiohttp.ClientError) as err:
+                raise HomeAssistantError(
+                    f"Could not reach the grill, so it was not shut down: {err}"
+                ) from err
+            for _ in range(2):
+                if self.state.mode in UNLIT_MODES:
+                    return
+                await self._write(write_frame(WsId.MODE, encode_standby_mode()))
+                if await self._confirm(lambda: self.state.mode in UNLIT_MODES):
+                    return
+            raise HomeAssistantError(
+                "The grill did not confirm the shutdown and may still be lit; check it"
+            )
+        finally:
+            self._shutdowns -= 1
+            self._notify()
+
+    async def _confirm(self, done: Callable[[], bool]) -> bool:
+        """Read the mode back until the grill reports what ``done`` looks for."""
+        deadline = time.monotonic() + CONFIRM_TIMEOUT
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                await self.connection.read_mode(remaining)
+            except (TimeoutError, ConnectionError, aiohttp.ClientError):
+                return False
+            if done():
+                return True
+            await asyncio.sleep(CONFIRM_RETRY)
+        return False
 
     async def _write(self, frame: bytes) -> None:
         try:
-            await self.connection.send_frames([frame, read_frame(WsId.MODE)])
+            await self.connection.send_frames([frame])
         except (ConnectionError, aiohttp.ClientError) as err:
             raise HomeAssistantError(f"Could not reach the grill: {err}") from err

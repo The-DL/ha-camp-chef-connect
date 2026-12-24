@@ -118,3 +118,10 @@ def test_real_woodwind_36_frames():
     assert (state.chamber_f, state.pellet_level, state.wifi_rssi) == (260, 100, -55)
     assert state.probes_f == {0: None}
     assert state.stm_firmware == "DWWP V1.0.3"
+
+
+def test_unknown_mode_clears_running():
+    state = GrillState()
+    assert protocol.apply_frame(state, bytes.fromhex("01011100e10300"))
+    assert protocol.apply_frame(state, bytes([1, 1, 5]))
+    assert (state.mode, state.set_temp_f, state.smoke_level) == (None, None, None)

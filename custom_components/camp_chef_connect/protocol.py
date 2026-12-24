@@ -69,6 +69,9 @@ LIT_MODES = frozenset(
     {GrillModeType.FEED, GrillModeType.HIGH, GrillModeType.RUN, GrillModeType.COOK_PROGRAM}
 )
 
+# Modes in which the grill is off or already cooling down.
+UNLIT_MODES = frozenset({GrillModeType.STANDBY, GrillModeType.FAN})
+
 # Modes from which the set temperature may be changed remotely.
 ADJUSTABLE_MODES = frozenset({GrillModeType.RUN, GrillModeType.HIGH})
 
@@ -115,6 +118,13 @@ class GrillState:
     max_temp_f: int | None = None
     stm_firmware: str | None = None
     esp_firmware: str | None = None
+
+    def forget_mode(self) -> None:
+        """Drop the mode when it can no longer be trusted to be current."""
+        self.mode = None
+        self.set_temp_f = None
+        self.smoke_level = None
+        self.fan_level = None
 
     @property
     def probe_count(self) -> int:
@@ -225,13 +235,16 @@ def apply_frame(state: GrillState, frame: bytes) -> bool:
         try:
             mode = GrillModeType(payload[0])
         except ValueError:
-            return False
+            # The grill left the old mode for one we do not know. Keeping the
+            # old one could make an unlit grill look like it is running.
+            state.forget_mode()
+            return True
         state.mode = mode
         if mode == GrillModeType.RUN and len(payload) >= 4:
             state.set_temp_f = _i16(payload[1:3])
             state.smoke_level = payload[3]
             state.run_mode_trailer = bytes(payload[4:]) or b"\x00"
-        elif mode != GrillModeType.RUN:
+        else:
             state.set_temp_f = None
             state.smoke_level = None
         state.fan_level = payload[1] if mode == GrillModeType.FAN and len(payload) >= 2 else None

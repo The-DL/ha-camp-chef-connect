@@ -20,7 +20,7 @@ from . import CampChefConfigEntry
 from .const import DEFAULT_SMOKE, TEMP_STEP_F
 from .entity import CampChefEntity
 from .grill import CampChefGrill
-from .protocol import GrillModeType
+from .protocol import UNLIT_MODES, GrillModeType
 
 
 async def async_setup_entry(
@@ -71,20 +71,19 @@ class CampChefClimate(CampChefEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode | None:
-        if self.grill.state.mode is None:
-            return None
-        return HVACMode.HEAT if self.grill.is_lit else HVACMode.OFF
+        if self.grill.is_lit:
+            return HVACMode.HEAT
+        # Any other mode may or may not be lit, so do not claim it is off.
+        return HVACMode.OFF if self.grill.state.mode in UNLIT_MODES else None
 
     @property
     def hvac_action(self) -> HVACAction | None:
         mode = self.grill.state.mode
-        if mode is None:
-            return None
         if self.grill.is_lit:
             return HVACAction.HEATING
         if mode == GrillModeType.FAN:
             return HVACAction.FAN
-        return HVACAction.OFF
+        return HVACAction.OFF if mode == GrillModeType.STANDBY else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -108,8 +107,7 @@ class CampChefClimate(CampChefEntity, ClimateEntity):
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
-            if self.grill.is_lit:
-                await self.grill.async_shutdown(await self._requested_by())
+            await self.grill.async_shutdown(await self._requested_by())
             return
         if not self.grill.is_lit:
             raise HomeAssistantError(

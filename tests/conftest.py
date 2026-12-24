@@ -44,8 +44,11 @@ class FakeGrill:
         }
         self.writes: list[bytes] = []
         self.online = True
-        # When set, writes are applied but not confirmed until released.
-        self.hold_confirmations = False
+        # Failure modes: stop answering, stop answering after a write, or
+        # ignore this many writes.
+        self.silent = False
+        self.silent_after_write = False
+        self.ignore_writes = 0
 
 
 class FakeCloud:
@@ -163,16 +166,20 @@ class FakeCloud:
             for part in env["data"].split("|"):
                 frame = base64.b64decode(part)
                 ws_id, op = frame[0], frame[1]
-                if not self.grill.online:
+                if not self.grill.online or (self.grill.silent and op == 0):
                     continue  # an offline grill answers nothing
                 if op == 0 and ws_id in self.grill.values:
                     self.reads.append(ws_id)
-                    if not self.grill.hold_confirmations:
-                        replies.append(bytes([ws_id, 1]) + self.grill.values[ws_id])
+                    replies.append(bytes([ws_id, 1]) + self.grill.values[ws_id])
                 elif op == 2:
                     self.grill.writes.append(frame)
+                    if self.grill.ignore_writes:
+                        self.grill.ignore_writes -= 1
+                        continue
                     self.grill.values[ws_id] = frame[2:]
-                    if not self.grill.hold_confirmations:
+                    if self.grill.silent_after_write:
+                        self.grill.silent = True
+                    else:
                         replies.append(bytes([ws_id, 3, 0]))
             if replies:
                 data = "|".join(base64.b64encode(r).decode() for r in replies)
