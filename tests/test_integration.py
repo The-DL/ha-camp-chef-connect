@@ -122,6 +122,7 @@ async def test_shutdown_but_no_remote_ignition(hass: HomeAssistant, cloud) -> No
     assert await _wait_for_write(hass, cloud, 1) == bytes([1, 2, 0])
     assert hass.states.get(CLIMATE).state == HVACMode.OFF
     assert hass.states.get("number.woodwind_smoke_level").state == "unavailable"
+    assert hass.states.get("sensor.woodwind_smoke_level").state == "unknown"
 
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(
@@ -377,6 +378,7 @@ async def test_read_only_by_default(hass: HomeAssistant, cloud) -> None:
     assert hass.states.async_entity_ids("number") == []
     assert hass.states.get("sensor.woodwind_chamber_temperature").state == "221"
     assert hass.states.get("sensor.woodwind_set_temperature").state == "225"
+    assert hass.states.get("sensor.woodwind_smoke_level").state == "3"
     # Even code that bypasses the entities cannot write.
     grill = entry.runtime_data.grills[0]
     with pytest.raises(HomeAssistantError, match="read-only"):

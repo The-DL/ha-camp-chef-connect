@@ -59,6 +59,7 @@
     "sensor": {
       "chamber_temperature": { "name": "Chamber temperature" },
       "set_temperature": { "name": "Set temperature" },
+      "smoke_level": { "name": "Smoke level" },
       "pellet_level": { "name": "Pellet level" },
       "mode": {
         "name": "Mode",

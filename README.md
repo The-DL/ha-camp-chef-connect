@@ -26,7 +26,7 @@ which needs a Bluetooth adapter or ESPHome proxy within range of the grill.
 | Probe 1–4 | Unknown when no probe is plugged in. 2-probe models get 2. |
 | Pellet level | As reported by the controller. |
 | Mode | standby, run, high, feed, shutdown fan, cook program. |
-| Smoke level | 1–10, adjustable while running. |
+| Smoke level | 1–10 while running. A sensor, plus a slider when read-only is off. |
 | Fault / Last fault | Flame out, over temperature, sensor error. |
 | Connected, WiFi signal, Transitioning | Diagnostics (the last two disabled by default). |
 

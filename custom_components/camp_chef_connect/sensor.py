@@ -56,6 +56,13 @@ SENSORS: tuple[CampChefSensorDescription, ...] = (
         value_fn=lambda s: s.set_temp_f,
     ),
     CampChefSensorDescription(
+        key="smoke_level",
+        translation_key="smoke_level",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:smoke",
+        value_fn=lambda s: s.smoke_level,
+    ),
+    CampChefSensorDescription(
         key="pellet_level",
         translation_key="pellet_level",
         native_unit_of_measurement=PERCENTAGE,
