@@ -102,7 +102,6 @@ class GrillConnection:
         self.task = create_task(self._run())
 
     async def stop(self) -> None:
-        self._cancel_stale_timer()
         if self.task:
             self.task.cancel()
             try:
@@ -110,6 +109,8 @@ class GrillConnection:
             except asyncio.CancelledError:
                 pass
             self.task = None
+        # Last, because the task schedules a check as it ends.
+        self._cancel_stale_timer()
 
     async def send_frames(self, frames: list[bytes]) -> None:
         """Send raw frames to the grill."""

@@ -3,17 +3,15 @@
 from homeassistant.const import Platform
 
 DOMAIN = "camp_chef_connect"
-PLATFORMS = [
-    Platform.BINARY_SENSOR,
-    Platform.CLIMATE,
-    Platform.NUMBER,
-    Platform.SENSOR,
-]
+READ_PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
+CONTROL_PLATFORMS = [Platform.CLIMATE, Platform.NUMBER]
 
 API_URL = "https://api.campchef.app"
 WS_URL = "wss://ws.api.campchef.app/?path=multiplex"
 
 CONF_PIN = "pin"
+CONF_READ_ONLY = "read_only"
+DEFAULT_READ_ONLY = True
 
 DEFAULT_MIN_TEMP_F = 160
 DEFAULT_MAX_TEMP_F = 500

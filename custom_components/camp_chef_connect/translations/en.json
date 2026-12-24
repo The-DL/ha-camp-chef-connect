@@ -32,6 +32,19 @@
       "wrong_account": "That PIN belongs to a different Camp Chef account."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Camp Chef Connect",
+        "data": {
+          "read_only": "Read-only"
+        },
+        "data_description": {
+          "read_only": "Only show readings. Turn off to add the temperature, smoke level and shutdown controls."
+        }
+      }
+    }
+  },
   "entity": {
     "binary_sensor": {
       "connected": { "name": "Connected" },

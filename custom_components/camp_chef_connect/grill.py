@@ -44,11 +44,13 @@ class CampChefGrill:
         info: dict[str, Any],
         get_token: Callable[[], Awaitable[str]],
         on_auth_failed: Callable[[], None],
+        read_only: bool = True,
     ) -> None:
         self.hass = hass
         self.info = info
         self.grill_id: str = info["_id"]
         self._listeners: list[CALLBACK_TYPE] = []
+        self._read_only = read_only
         self._run_lock = asyncio.Lock()
         self._shutdowns = 0
         self.connection = GrillConnection(
@@ -239,6 +241,8 @@ class CampChefGrill:
         return False
 
     async def _write(self, frame: bytes) -> None:
+        if self._read_only:
+            raise HomeAssistantError("Camp Chef Connect is set to read-only")
         try:
             await self.connection.send_frames([frame])
         except (ConnectionError, aiohttp.ClientError) as err:

@@ -7,13 +7,13 @@ from dataclasses import dataclass
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_TOKEN
+from homeassistant.const import CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CampChefApi, CampChefAuthError, CampChefConnectionError, token_needs_refresh
-from .const import PLATFORMS
+from .const import CONF_READ_ONLY, CONTROL_PLATFORMS, DEFAULT_READ_ONLY, READ_PLATFORMS
 from .grill import CampChefGrill
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ class CampChefData:
 
     api: CampChefApi
     grills: list[CampChefGrill]
+    platforms: list[Platform]
 
 
 type CampChefConfigEntry = ConfigEntry[CampChefData]
@@ -66,12 +67,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: CampChefConfigEntry) -> 
     def auth_failed() -> None:
         entry.async_start_reauth(hass)
 
+    read_only = entry.options.get(CONF_READ_ONLY, DEFAULT_READ_ONLY)
+    platforms = READ_PLATFORMS if read_only else READ_PLATFORMS + CONTROL_PLATFORMS
     grills = [
-        CampChefGrill(hass, session, info, get_token, auth_failed)
+        CampChefGrill(hass, session, info, get_token, auth_failed, read_only)
         for info in grill_infos
         if info.get("_id")
     ]
-    entry.runtime_data = CampChefData(api=api, grills=grills)
+    entry.runtime_data = CampChefData(api=api, grills=grills, platforms=platforms)
 
     for grill in grills:
         grill.start()
@@ -80,13 +83,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: CampChefConfigEntry) -> 
         *(grill.async_wait_for_first_report(FIRST_REPORT_WAIT) for grill in grills)
     )
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, platforms)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: CampChefConfigEntry) -> bool:
     """Unload a config entry."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    # The options may have changed since setup, so unload what was set up then.
+    unloaded = await hass.config_entries.async_unload_platforms(
+        entry, entry.runtime_data.platforms
+    )
     if unloaded:
         for grill in entry.runtime_data.grills:
             await grill.stop()

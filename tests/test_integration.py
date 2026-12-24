@@ -14,6 +14,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.setup import async_setup_component
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.camp_chef_connect.const import DOMAIN
@@ -35,12 +36,13 @@ async def _wait_for_write(hass: HomeAssistant, cloud, count: int) -> bytes:
     raise AssertionError(f"expected {count} writes, got {cloud.grill.writes}")
 
 
-async def _setup(hass: HomeAssistant) -> MockConfigEntry:
+async def _setup(hass: HomeAssistant, options: dict | None = None) -> MockConfigEntry:
     hass.config.units = US_CUSTOMARY_SYSTEM
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="user-1",
         data={"email": "me@example.com", "token": TOKEN},
+        options={"read_only": False} if options is None else options,
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -364,3 +366,48 @@ async def _until(hass: HomeAssistant, predicate, timeout: float = 5) -> None:
             raise AssertionError("condition not met in time")
         await asyncio.sleep(0.02)
         await hass.async_block_till_done()
+
+
+async def test_read_only_by_default(hass: HomeAssistant, cloud) -> None:
+    with patch(f"{CONNECTION}.POLL_INTERVAL", 0.05):
+        entry = await _setup(hass, options={})
+        await asyncio.sleep(0.5)  # setup and many polls
+    assert hass.states.async_entity_ids("climate") == []
+    assert hass.states.async_entity_ids("number") == []
+    assert hass.states.get("sensor.woodwind_chamber_temperature").state == "221"
+    assert hass.states.get("sensor.woodwind_set_temperature").state == "225"
+    # Even code that bypasses the entities cannot write.
+    grill = entry.runtime_data.grills[0]
+    with pytest.raises(HomeAssistantError, match="read-only"):
+        await grill.async_set_run(250, 3)
+    with pytest.raises(HomeAssistantError, match="read-only"):
+        await grill.async_shutdown()
+    assert cloud.grill.writes == []
+    assert cloud.grill_patches == []
+
+
+async def test_read_only_can_be_switched(hass: HomeAssistant, cloud) -> None:
+    entry = await _setup(hass, options={})
+    for read_only, state in ((False, HVACMode.HEAT), (True, "unavailable")):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {"read_only": read_only}
+        )
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.LOADED
+        assert hass.states.get(CLIMATE).state == state
+    assert cloud.grill.writes == []
+
+
+async def test_forms_reach_the_frontend(hass: HomeAssistant, cloud, hass_client) -> None:
+    """The forms must survive the JSON conversion the browser depends on."""
+    entry = await _setup(hass, options={})
+    assert await async_setup_component(hass, "config", {})
+    client = await hass_client()
+    for url, handler, field in (
+        ("/api/config/config_entries/flow", DOMAIN, "email"),
+        ("/api/config/config_entries/options/flow", entry.entry_id, "read_only"),
+    ):
+        resp = await client.post(url, json={"handler": handler})
+        assert resp.status == 200
+        assert [f["name"] for f in (await resp.json())["data_schema"]] == [field]

@@ -6,14 +6,21 @@ from collections.abc import Mapping
 import logging
 from typing import Any
 
-import voluptuous as vol
+import probatio as vol
 
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_EMAIL, CONF_TOKEN
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import CampChefApi, CampChefAuthError, CampChefConnectionError
-from .const import CONF_PIN, DOMAIN
+from .const import CONF_PIN, CONF_READ_ONLY, DEFAULT_READ_ONLY, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,6 +32,11 @@ class CampChefConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._email: str | None = None
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> CampChefOptionsFlow:
+        return CampChefOptionsFlow()
 
     def _api(self) -> CampChefApi:
         return CampChefApi(async_get_clientsession(self.hass))
@@ -104,3 +116,16 @@ class CampChefConfigFlow(ConfigFlow, domain=DOMAIN):
         except CampChefAuthError:
             return "unknown_account"
         return None
+
+
+class CampChefOptionsFlow(OptionsFlowWithReload):
+    """Choose whether Home Assistant may control the grill."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        current = self.config_entry.options.get(CONF_READ_ONLY, DEFAULT_READ_ONLY)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema({vol.Required(CONF_READ_ONLY, default=current): bool}),
+        )

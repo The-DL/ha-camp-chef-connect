@@ -32,6 +32,8 @@ which needs a Bluetooth adapter or ESPHome proxy within range of the grill.
 
 ### Deliberate limits
 
+- **Read-only by default.** The climate and smoke level controls do not exist
+  until you turn off **Read-only** in the integration's options.
 - **No remote ignition.** Setting the climate to heat while the grill is off is
   refused. Light the grill at the controller; after that you can change the
   temperature and smoke level and shut it down from Home Assistant.
